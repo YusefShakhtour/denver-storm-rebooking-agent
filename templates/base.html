@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Storm Rebooking{% endblock %}</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community@32.3.3/styles/ag-grid.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community@32.3.3/styles/ag-theme-quartz.css">
+<script src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.3.3/dist/ag-grid-community.min.noStyle.js"></script>
+<script>
+  // One search box under each column header (AG Grid floating filters).
+  function makeGrid(id, rows, onRowClick) {
+    const columnDefs = Object.keys(rows[0] || {}).map(field => ({
+      field,
+      headerName: field,
+      filter: rows.some(r => typeof r[field] === "number") ? "agNumberColumnFilter" : "agTextColumnFilter",
+      floatingFilter: true,
+      valueFormatter: p => p.value === null ? "—" : p.value,
+    }));
+    agGrid.createGrid(document.getElementById(id), {
+      rowData: rows, columnDefs,
+      defaultColDef: { sortable: true, resizable: true, minWidth: 110, suppressHeaderMenuButton: true },
+      autoSizeStrategy: { type: "fitCellContents" },
+      onRowClicked: onRowClick && (e => onRowClick(e.data)),
+      rowClass: onRowClick ? "click" : "",
+    });
+  }
+</script>
+<style>
+  :root { --ink: #1d2433; --muted: #5d6677; --line: #dde1e8; --bg: #f6f7f9; --accent: #1f4fa3;
+          --warn-bg: #fff3d6; --warn: #8a5a00; --bad-bg: #fde3e1; --bad: #9b1c14; --ok-bg: #e2f4e6; --ok: #1d6b33; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: #1d2433; color: #fff; padding: 12px 20px; display: flex; gap: 24px; align-items: center; }
+  header strong { font-size: 15px; }
+  nav a { color: #c8d0e0; text-decoration: none; padding: 6px 10px; border-radius: 6px; }
+  nav a.on { background: #fff; color: var(--ink); }
+  main { padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  .scroll { overflow-x: auto; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; vertical-align: top; }
+  th { background: #eef1f5; font-weight: 600; position: sticky; top: 0; }
+  tr.click { cursor: pointer; }
+  tr.click:hover, tr.sel { background: #eaf1fd; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; }
+  .facts span { color: var(--muted); }
+  .btn { display: inline-block; background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px;
+         font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+  .badge { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
+  .warn { background: var(--warn-bg); color: var(--warn); }
+  .bad { background: var(--bad-bg); color: var(--bad); }
+  .ok { background: var(--ok-bg); color: var(--ok); }
+  .none { color: #aab1bd; }
+  .notice { padding: 8px 12px; border-radius: 6px; margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .grid { height: 70vh; }
+  .grid .ag-row.click { cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Denver Storm Rebooking</strong>
+  <nav>
+    <a href="{{ url_for('bookings') }}" class="{{ 'on' if tab == 'bookings' }}">Cancelled bookings</a>
+    <a href="{{ url_for('flights') }}" class="{{ 'on' if tab == 'flights' }}">Rebooking flights</a>
+    {% if tab == 'proposal' %}<a class="on">Proposal</a>{% endif %}
+  </nav>
+</header>
+<main>
+  {% for kind, msg in get_flashed_messages(with_categories=true) %}
+    <div class="notice {{ 'bad' if kind == 'error' else 'ok' }}">{{ msg }}</div>
+  {% endfor %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

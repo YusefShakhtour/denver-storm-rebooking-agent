@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Cancelled bookings <span class="muted">({{ rows|length }})</span></h1>
+<p class="muted">Type in the box under any column header to filter. Click a booking to see the flights on its route.</p>
+<div id="bookings" class="grid ag-theme-quartz"></div>
+<script>
+  makeGrid("bookings", {{ rows|tojson }},
+           r => location.href = "{{ url_for('flights') }}?booking=" + encodeURIComponent(r.booking_id));
+</script>
+{% endblock %}
