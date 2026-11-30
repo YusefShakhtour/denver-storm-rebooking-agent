@@ -8,7 +8,7 @@ An assistant for contact center agents rebooking customers whose flights were ca
 - It searches every departure at once and lists only flights that pass the fare rules below and have enough open seats.
 - Each suggestion shows the flight number, departure and arrival times, open seats, cost per traveler, and which traveler goes on which flight.
 - It suggests the earliest flight that seats the whole party together first.
-- A flight that is delayed or carries a weather risk is flagged on the proposal, not removed. It is dropped only if the family turns it down.
+- A flight with `flight_status = delayed` or `weather_risk_flag = true` is flagged on the proposal, not removed. It is dropped only if the family turns it down.
 - Requests outside the waiver window, rebookings to a different airport, and requests made after 23 Nov go to Revenue Management. The assistant flags them and suggests no flights (bulletin 2.5, 4.3).
 
 ## Agent confirmation
@@ -22,7 +22,7 @@ An assistant for contact center agents rebooking customers whose flights were ca
 
 1. If one flight can seat the whole party, the assistant suggests that flight first. The agent offers it to the family.
 2. The assistant suggests a split only after the family turns down the whole-party option.
-3. Before any split goes to the family, the agent checks each traveler's age with them and marks who is under 18. The data has no ages yet.
+3. A booking with `travels_with_infant = true` counts as having a traveler under 18, and the rules below apply to it.
 4. A split moves adults only. Every traveler under 18 stays on a flight with at least one adult from the party.
 5. The assistant never suggests that anyone under 18 fly without an adult. If that is the only option, the assistant tells the agent and leaves the decision to them.
 6. The split is shown as one view: each flight, its times, its cost, and the names of the travelers on it.
