@@ -22,7 +22,7 @@ An assistant for contact center agents rebooking customers whose flights were ca
 
 1. If one flight can seat the whole party, the assistant suggests that flight first. The agent offers it to the family.
 2. The assistant suggests a split only after the family turns down the whole-party option.
-3. A booking with `travels_with_infant = true` counts as having a traveler under 18, and the rules below apply to it.
+3. A booking with `travels_with_infant = true` counts as having a traveler under 18, and the rules below apply to it. The flag covers infants only, so before any split goes to the family, the agent also checks each traveler's age with them and marks who is under 18.
 4. A split moves adults only. Every traveler under 18 stays on a flight with at least one adult from the party.
 5. The assistant never suggests that anyone under 18 fly without an adult. If that is the only option, the assistant tells the agent and leaves the decision to them.
 6. The split is shown as one view: each flight, its times, its cost, and the names of the travelers on it.
