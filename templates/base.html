@@ -58,6 +58,10 @@
   .muted { color: var(--muted); }
   .grid { height: 70vh; }
   .grid .ag-row.click { cursor: pointer; }
+  tr.summary td { white-space: normal; max-width: 900px; padding-top: 0; font-size: 13px; color: #3a4252; }
+  tr.summary.rec td { color: var(--ok); }
+  tr.summary td.muted { color: var(--muted); }
+  table tr:has(+ tr.summary) td { border-bottom: 0; }
 </style>
 </head>
 <body>

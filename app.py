@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from flask import Flask, flash, redirect, render_template, request, url_for, abort
 
+import ai
 import rebooking
 from db import connect
 
@@ -84,6 +85,15 @@ def proposal(booking_id):
         confirmed = confirmations(conn, booking_id)
     return render_template("proposal.html", booking=booking, options=options, excluded=excluded, confirmed=confirmed,
                            notices=rebooking.notices(booking, options), tab="proposal")
+
+
+@app.get("/proposal/<booking_id>/summaries")
+def proposal_summaries(booking_id):
+    # Fetched by the page after it loads, so a slow or failing model never blocks the proposal.
+    with connect() as conn:
+        booking = get_booking(conn, booking_id)
+        options, _ = rebooking.propose(booking, route_flights(conn, booking))
+    return ai.summaries(booking, options)
 
 
 @app.post("/proposal/<booking_id>/confirm")

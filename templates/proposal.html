@@ -38,7 +38,8 @@
   {% for o in options %}
   <tr class="click" onclick="this.querySelector('input').checked = true">
     <td><input type="radio" name="option" value="{{ o.key }}" aria-label="Select {{ o.key }}" {{ 'disabled' if confirmed }}></td>
-    <td>{% for l in o.legs %}<div><strong>{{ l.flight.flight_no }}</strong> · {{ l.seats }} traveler(s)</div>{% endfor %}</td>
+    <td>{% if loop.first %}<span class="badge ok">Recommended</span>{% endif %}
+        {% for l in o.legs %}<div><strong>{{ l.flight.flight_no }}</strong> · {{ l.seats }} traveler(s)</div>{% endfor %}</td>
     <td>{% for l in o.legs %}<div>{{ l.flight.departure_datetime|cell }}</div>{% endfor %}</td>
     <td>{% for l in o.legs %}<div>{{ l.flight.arrival_datetime|cell }}</div>{% endfor %}</td>
     <td>{% for l in o.legs %}<div>{% if l.flight.flight_status == 'delayed' %}<span class="badge warn">delayed</span>{% else %}{{ l.flight.flight_status|cell }}{% endif %}</div>{% endfor %}</td>
@@ -50,6 +51,8 @@
     <td>{% if o.fare_difference_no_waiver is none %}<span class="badge bad">unknown</span>{% else %}${{ '%.2f'|format(o.fare_difference_no_waiver) }}{% endif %}</td>
     <td>{% if o.customer_pays is none %}<span class="badge bad">unknown</span>{% else %}<strong>${{ '%.2f'|format(o.customer_pays) }}</strong>{% endif %}</td>
   </tr>
+  <tr class="summary{{ ' rec' if loop.first }}"><td></td>
+    <td colspan="11" data-key="{{ o.key }}" data-rec="{{ 'yes' if loop.first }}"><span class="muted">AI summary loading…</span></td></tr>
   {% else %}
   <tr><td colspan="12" class="muted">No flight on this route meets the rules.</td></tr>
   {% endfor %}
@@ -60,6 +63,19 @@
 <p><button class="btn" type="submit">Confirm rebooking</button></p>
 {% endif %}
 </form>
+
+{% if options %}
+<script>
+  fetch("{{ url_for('proposal_summaries', booking_id=b.booking_id) }}")
+    .then(r => r.json())
+    .catch(() => ({ error: "AI summary failed: could not reach the service." }))
+    .then(s => document.querySelectorAll("td[data-key]").forEach(td => {
+      const text = s.error ? s.error : td.dataset.rec ? s.recommended : s.others[td.dataset.key];
+      td.textContent = text || "No AI summary for this option.";
+      td.classList.toggle("muted", !!s.error || !text);
+    }));
+</script>
+{% endif %}
 
 {% if excluded %}
 <h2>Flights on this route that can't be offered <span class="muted">({{ excluded|length }})</span></h2>
