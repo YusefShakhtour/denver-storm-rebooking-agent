@@ -41,3 +41,37 @@ An assistant for contact center agents rebooking customers whose flights were ca
 | Ineligible cost | The original `fare_class` rules apply, and any higher fare difference is collected and shown to the agent (4.1). |
 | Split party | Each traveler keeps their own fare treatment. A split adds no penalty or fee (3.5). |
 | Loyalty tier | Does not change fare treatment (4.2). |
+
+## Source prompts
+
+The requests this spec was written from, word for word.
+
+**1. Initial request**
+
+> Here is a Waiver rules document as well as a readout for further context. I need a SPEC.md. Keep it to one page with short headed sections for suggestions, agent confirmations, split parties, and fare rules. Here are the rules that I've come up with thus far:
+>
+> The assistant proposes and never finalizes. The agent sees all relavant infromation before confirming such as the new flight(s), the times for those flights, and costs associated with the rebooking if there are any.
+>
+> The family case is more sensitive and will likely require more information presented to the agent. Here's how it should operate:
+>
+> If children under 18 are involved, the agent should always suggest a flight that has the children and an adult together. The split should only occur on adults and anyone under 18 should never be suggested to fly alone by the assistant (that would be a call made for the agent).
+>
+> The information should be presented as follow: The flights, their associated times and costs, and who is on what flight.
+>
+> If there is a flight that can fit the entire family, that should the proposed to the agent to take to the family. If the family refuses that flight, only then will a split be proposed and taken to the family for confirmation.
+>
+> Heres are the files: @"Denver Storm Rebooking Step-Time Breakdown and Readout.docx" @"Storm Travel Waiver Fare Rules Bulletin (Denver, November 2026).pdf"
+>
+> Put together the spec for me to review saving it as REBOOKING_SPEC.md. Afterwards we'll want to init a new GH repo with the spec at the root.
+
+**2. Traveler ages**
+
+> I see, okay the regarding the ages. For now, have the spec say the agent checks the travelers' ages with the family before any split goes out.
+
+**3. Weather risk**
+
+> Get rid of the flight weatehr risk as well. If anything, that should just be a flag on the proposal to the agent, but that shouldnt automatically disqualify a flight unless the family decided on it
+
+**4. Repository**
+
+> private repo, call it denver-storm-rebooking-agent
