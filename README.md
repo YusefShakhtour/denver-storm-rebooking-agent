@@ -34,7 +34,18 @@ npm run dev                                     # open http://localhost:5173 (AP
 To run it as one process instead: `cd frontend && npm run build`, then start only the service and open
 http://127.0.0.1:8000. The service serves the built page when `frontend/dist` exists.
 
-Tests: `python -m pytest` (rules and model call) and `cd frontend && npm run typecheck`.
+Tests:
+
+```
+python -m pytest                      # rules and model call; the API tests are skipped without a test database
+cd frontend && npm run typecheck
+
+# API tests: run against a throwaway Postgres, never the live Supabase tables. The model call is stubbed.
+docker run -d --name rebooking-test-db -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
+TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres python -m pytest
+```
+
+On Windows PowerShell, set the variable first: `$env:TEST_DATABASE_URL = "postgresql://postgres:test@localhost:54329/postgres"`.
 
 ## Environment values
 
