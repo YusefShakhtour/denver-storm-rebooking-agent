@@ -66,8 +66,9 @@ Set in `.env` (never committed). Names only:
 - **Opened booking (same screen):** each suggested flight's `flight_no`, departure and arrival,
   `open_seats_total`, `open_seats_adjacent_max`, status and weather risk; who sits on which flight;
   `waiver_eligible` and the cost; the model's reason; warnings (split party, infant, connection, wheelchair) and
-  the agent note. A collapsed "Other options" list shows the other rule-passing flights, view-only. Flights on
-  the route that can't be used are listed with the reason.
+  the agent note. A collapsed "Other options" list shows the other rule-passing flights, view-only. For a
+  booking split by rule 1a it ends with the best keep-together flight (labelled "keeps party together"), so the
+  agent can offer it if the family asks. Flights on the route that can't be used are listed with the reason.
 - **Confirm:** records the decision, shows a confirmation popup (flights, passengers, status, documentation
   line) and removes the booking from the list. On a `no_option_found` booking it records "sent to Revenue
   Management". Seats are re-checked at Confirm; if they changed, the suggestion is refreshed instead.
@@ -80,7 +81,9 @@ Set in `.env` (never committed). Names only:
 2. It sets `suggestion_status` and builds the options, in this order:
    - **Rule 1a (party of 4 only, checked first):** if the earliest flight with at least 4 open seats has
      `open_seats_adjacent_max` of exactly 3, the party is split: 3 together on that flight (lead passenger
-     included) and the 4th on another flight that passes the rules. `split_party_confirm`.
+     included) and the 4th on another flight that passes the rules. `split_party_confirm`. The best
+     keep-together flight (rule 1's top option) is added as view-only: it is never offered to the model and
+     Confirm refuses it, so the status stays `split_party_confirm` and there is still one Confirm per row.
    - **Rule 1:** otherwise, any flight with `open_seats_total` at or above `party_size`. Flights that seat
      everyone side by side rank first, then the rest, earliest first in each group. Seats not side by side are
      flagged, not split. A party of 4 is never put on a flight whose side-by-side block is exactly 3.
@@ -89,7 +92,11 @@ Set in `.env` (never committed). Names only:
      side-by-side seats and the rest on a second flight. `split_party_confirm`.
    - Nothing passes: `no_option_found`.
 3. `ai.py` sends those options to the OpenRouter model, which picks one and gives a short reason. The passenger
-   name is not sent. A pick outside the options is rejected.
+   name is not sent. A pick outside the options is rejected. Model calls go through a shared queue that keeps
+   them under 18 a minute, because OpenRouter limits new accounts to 20 requests a minute per model, including
+   the paid `anthropic/claude-sonnet-5.5` (`limit_source: openrouter_new_account`, checked 6 Dec 2026). If a 429
+   still comes back, the call waits until `X-RateLimit-Reset` and retries once; rows show "Loading" meanwhile
+   instead of Retry.
 4. The pick is stored in Supabase (`suggestions`) and reused until that booking's options change, for example
    when another Confirm takes seats on the same flight.
 
@@ -117,18 +124,14 @@ With the data loaded from the two CSVs, **BKG-10050 is the only `split_party_con
   time: when there is an option that keeps the family together, it is usually on a flight hours or days later
   than the earliest one. BKG-10050 is the example: split 3 + 1 starting 18 Nov (WN1028 and WN1056), or all four
   side by side on WN1136 on 21 Nov. Some families will take the later flight to stay together. Showing both as
-  "Best options", each with its own Confirm, would let the agent decide with the family. Today the page shows one
-  suggestion, and when rule 1a splits a booking every option it builds is a split, so the together flight does not
-  appear at all, not even under "Other options". The current handoff criteria require exactly one suggestion and
-  one Confirm per row, so this needs their sign-off first.
-- **Stay under OpenRouter's new-account rate limit.** OpenRouter limits new accounts to 20 requests per minute per
-  model, including the paid `anthropic/claude-sonnet-5.5` (`limit_source: openrouter_new_account`; checked
-  6 Dec 2026). The page asks for a suggestion for every row that comes into view, so the first screen sends about
-  25 at once. The extra requests get 429 and those rows show Retry. OpenRouter calls this limit temporary for new
-  accounts but gives no date and documents no paid tier that lifts it; their docs only point to bring-your-own-key
-  (an Anthropic key used through OpenRouter) or contacting support. Independent of the account, the service should
-  queue its model calls to stay under the limit and retry a 429 after `X-RateLimit-Reset`, so rows wait a few
-  seconds instead of showing Retry.
+  "Best options", each with its own Confirm, would let the agent decide with the family. Today the together
+  flight is listed under "Other options" as view-only, so the agent can see it but can't confirm it. The current
+  handoff criteria require exactly one suggestion and one Confirm per row, so confirming it needs their sign-off.
+- **Lift OpenRouter's new-account rate limit.** The queue keeps rows from failing, but at 18 calls a minute a
+  screen of rows that have never been loaded takes about two minutes to fill (30 rows took 114 seconds on
+  6 Dec 2026). OpenRouter calls the limit temporary for new accounts but gives no date and documents no paid tier
+  that lifts it; their docs point to bring-your-own-key (an Anthropic key used through OpenRouter) or contacting
+  support. Stored suggestions are reused, so loading the list once ahead of time avoids the wait.
 
 ## Claude Code
 
