@@ -1,46 +1,45 @@
-import secrets
+"""The rebooking service: a FastAPI JSON API over Supabase. The React page lives in frontend/."""
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
-from flask import Flask, flash, redirect, render_template, request, url_for, abort
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 import ai
 import rebooking
 from db import connect
 
-app = Flask(__name__)
-app.secret_key = secrets.token_hex(16)
-# Keep CSV column order in the grids: both Jinja's tojson and Flask's JSON sort keys by default.
-app.jinja_env.policies["json.dumps_kwargs"] = {}
-app.json.sort_keys = False
+app = FastAPI(title="Denver Storm Rebooking Service")
+
+LIST_FIELDS = ["booking_id", "lead_passenger_name", "party_size", "origin_airport", "destination_airport",
+               "earliest_acceptable_departure", "cancellation_time"]
+WAITING = ("select b.* from cancelled_bookings b left join booking_decisions d using (booking_id)"
+           " where d.booking_id is null")
 
 
-@app.template_filter("cell")
-def cell(value):
-    if value is None:
-        return "—"
-    if isinstance(value, datetime):
-        return value.strftime("%b %d %H:%M")
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    return value
+class ConfirmRequest(BaseModel):
+    suggestion_status: str | None = None
+    option_key: str | None = None
 
 
-def grid_rows(rows):
-    """JSON-safe rows for AG Grid: sortable date text, real numbers, yes/no for flags."""
-    def value(v):
-        if isinstance(v, datetime):
-            return v.strftime("%Y-%m-%d %H:%M")
-        if isinstance(v, bool):
-            return "yes" if v else "no"
-        return float(v) if isinstance(v, Decimal) else v
-    return [{k: value(v) for k, v in r.items()} for r in rows]
+def plain(v):
+    """JSON-safe value: sortable date text, real numbers, yes/no for flags."""
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    return float(v) if isinstance(v, Decimal) else v
 
 
 def get_booking(conn, booking_id, lock=False):
     booking = conn.execute("select * from cancelled_bookings where booking_id = %s" + (" for update" if lock else ""),
                            [booking_id]).fetchone()
-    return booking or abort(404)
+    if not booking:
+        raise HTTPException(404, "Booking not found")
+    return booking
 
 
 def route_flights(conn, booking, lock=False):
@@ -49,85 +48,101 @@ def route_flights(conn, booking, lock=False):
                         [booking["origin_airport"], booking["destination_airport"]]).fetchall()
 
 
-def confirmations(conn, booking_id):
-    return conn.execute("select * from confirmed_rebookings where booking_id = %s order by flight_no",
-                        [booking_id]).fetchall()
+def option_view(booking, option):
+    return {
+        "key": option["key"],
+        "legs": [{"flight_no": l["flight"]["flight_no"], "travelers": l["travelers"],
+                  "includes_lead_passenger": i == 0,
+                  **{k: plain(l["flight"][k]) for k in ["departure_datetime", "arrival_datetime", "open_seats_total",
+                                                        "open_seats_adjacent_max", "flight_status", "weather_risk_flag"]}}
+                 for i, l in enumerate(option["legs"])],
+        # Flags stay true/false (not plain()'s "yes"/"no", which the page would read as truthy).
+        **{k: bool(option[k]) for k in ["weather_risk", "delayed", "seated_apart"]},
+        **{k: plain(option[k]) for k in ["missing", "fare_difference_no_waiver", "customer_pays"]},
+    }
 
 
-@app.get("/")
-def bookings():
+# Plain `def` endpoints run in FastAPI's thread pool, so slow model calls don't block other requests.
+@app.get("/api/bookings")
+def waiting_bookings():
+    """Every booking still waiting, newest cancellation first, with its rule-based status."""
     with connect() as conn:
-        rows = conn.execute("select * from cancelled_bookings order by booking_id").fetchall()
-        done = {r["booking_id"]: r["flights"] for r in conn.execute(
-            "select booking_id, string_agg(flight_no, ' + ') flights from confirmed_rebookings group by booking_id")}
-    rows = [{"status": f"Rebooked {done[r['booking_id']]}" if r["booking_id"] in done else "Open"} | r for r in rows]
-    return render_template("bookings.html", rows=grid_rows(rows), tab="bookings")
+        bookings = conn.execute(WAITING + " order by b.cancellation_time desc nulls last, b.booking_id").fetchall()
+        flights = conn.execute("select * from flight_seat_availability").fetchall()
+    # Status comes from the rules, so every row has one before any model call.
+    return [{k: plain(b[k]) for k in LIST_FIELDS} | {"suggestion_status": rebooking.propose(b, flights)[0]}
+            for b in bookings]
 
 
-@app.get("/flights")
-def flights():
-    booking_id = request.args.get("booking")
-    with connect() as conn:
-        if booking_id:
-            booking = get_booking(conn, booking_id)
-            rows = route_flights(conn, booking)
-        else:
-            booking, rows = None, conn.execute(
-                "select * from flight_seat_availability order by origin_airport, destination_airport, departure_datetime").fetchall()
-    return render_template("flights.html", booking=booking, rows=grid_rows(rows), tab="flights")
-
-
-@app.get("/proposal/<booking_id>")
-def proposal(booking_id):
-    with connect() as conn:
-        booking = get_booking(conn, booking_id)
-        options, excluded = rebooking.propose(booking, route_flights(conn, booking))
-        confirmed = confirmations(conn, booking_id)
-    return render_template("proposal.html", booking=booking, options=options, excluded=excluded, confirmed=confirmed,
-                           notices=rebooking.notices(booking, options), tab="proposal")
-
-
-@app.get("/proposal/<booking_id>/summaries")
-def proposal_summaries(booking_id):
-    # Fetched by the page after it loads, so a slow or failing model never blocks the proposal.
+@app.get("/api/bookings/{booking_id}")
+def booking_suggestion(booking_id: str):
+    """The one suggestion for a booking, from the model, stored in Supabase until its options change."""
     with connect() as conn:
         booking = get_booking(conn, booking_id)
-        options, _ = rebooking.propose(booking, route_flights(conn, booking))
-    return ai.summaries(booking, options)
+        status, options, excluded = rebooking.propose(booking, route_flights(conn, booking))
+        fp = ai.fingerprint(booking, status, options) if options else None
+        stored = fp and conn.execute("select option_key, reason from suggestions where booking_id = %s"
+                                     " and fingerprint = %s", [booking_id, fp]).fetchone()
+    out = {**{k: plain(booking[k]) for k in LIST_FIELDS + ["waiver_eligible", "fare_class", "agent_note"]},
+           "suggestion_status": status, "notices": rebooking.notices(booking, status),
+           "documentation_line": rebooking.documentation_line(booking),
+           "excluded": [{"flight_no": f["flight_no"], "departure_datetime": plain(f["departure_datetime"]),
+                         "reason": r} for f, r in excluded],
+           "suggestion": None, "reason": None, "error": None,
+           "other_options": [option_view(booking, o) for o in options]}  # view-only; narrowed below
+    if not options:
+        return out
+    if not stored:
+        stored = ai.suggest(booking, status, options)  # outside the DB connection: this call takes seconds
+        if "error" in stored:
+            return out | {"error": stored["error"]}
+        with connect() as conn:
+            conn.execute("insert into suggestions (booking_id, fingerprint, option_key, reason, model)"
+                         " values (%s, %s, %s, %s, %s) on conflict (booking_id) do update set"
+                         " fingerprint = excluded.fingerprint, option_key = excluded.option_key,"
+                         " reason = excluded.reason, model = excluded.model, created_at = now()",
+                         [booking_id, fp, stored["option_key"], stored["reason"], ai.env("OPENROUTER_MODEL")])
+    option = next(o for o in options if o["key"] == stored["option_key"])
+    return out | {"suggestion": option_view(booking, option), "reason": stored["reason"],
+                  "other_options": [v for v in out["other_options"] if v["key"] != option["key"]]}
 
 
-@app.post("/proposal/<booking_id>/confirm")
-def confirm(booking_id):
-    key = request.form.get("option")
-    if not key or not request.form.get("agreed"):
-        flash("Pick a flight and tick the box once the customer has agreed.", "error")
-        return redirect(url_for("proposal", booking_id=booking_id))
+@app.post("/api/bookings/{booking_id}/confirm")
+def confirm(booking_id: str, sent: ConfirmRequest):
+    """Records the agent's decision. The booking itself is made in Southwest's own systems."""
+    stale = JSONResponse({"error": "Seats changed since this suggestion was made. It has been refreshed."}, 409)
     with connect() as conn, conn.transaction():
         # Row locks make the seat re-check and the seat decrement one step, so two agents can't take the same seats.
         booking = get_booking(conn, booking_id, lock=True)
-        if confirmations(conn, booking_id):
-            flash("This booking is already rebooked.", "error")
-            return redirect(url_for("proposal", booking_id=booking_id))
-        options, _ = rebooking.propose(booking, route_flights(conn, booking, lock=True))
-        option = next((o for o in options if o["key"] == key), None)
-        if not option:
-            flash(f"{key} no longer has the seats for this party. The list below is refreshed.", "error")
-            return redirect(url_for("proposal", booking_id=booking_id))
-        if any(leg["flight"]["open_seats_total"] is None or leg["flight"]["departure_datetime"] is None
-               for leg in option["legs"]):
-            flash(f"{key} is missing its seat count or departure time, so it can't be confirmed here. "
-                  "Check the flight and book it manually.", "error")
-            return redirect(url_for("proposal", booking_id=booking_id))
-        line = rebooking.documentation_line(booking)
-        for leg in option["legs"]:
-            conn.execute("update flight_seat_availability set open_seats_total = open_seats_total - %(n)s,"
-                         " open_seats_adjacent_max = least(open_seats_adjacent_max, open_seats_total - %(n)s)"
-                         " where flight_no = %(f)s", {"n": leg["seats"], "f": leg["flight"]["flight_no"]})
-            conn.execute("insert into confirmed_rebookings (booking_id, flight_no, seats, documentation_line)"
-                         " values (%s, %s, %s, %s)", [booking_id, leg["flight"]["flight_no"], leg["seats"], line])
-    flash(f"Rebooked {booking_id} on {key}.", "ok")
-    return redirect(url_for("proposal", booking_id=booking_id))
+        if conn.execute("select 1 from booking_decisions where booking_id = %s", [booking_id]).fetchone():
+            return JSONResponse({"error": "This booking was already confirmed."}, 409)
+        status, options, _ = rebooking.propose(booking, route_flights(conn, booking, lock=True))
+        if status != sent.suggestion_status:
+            return stale
+        result = {"booking_id": booking_id, "lead_passenger_name": booking["lead_passenger_name"],
+                  "suggestion_status": status, "waiver_eligible": plain(booking["waiver_eligible"]), "legs": [],
+                  "documentation_line": None}
+        if status == rebooking.NONE:
+            decision = "sent_to_revenue_management"
+        else:
+            option = next((o for o in options if o["key"] == sent.option_key), None)
+            if not option:
+                return stale
+            decision, line = "rebooked", rebooking.documentation_line(booking)
+            for leg in option["legs"]:
+                n, f = leg["travelers"], leg["flight"]["flight_no"]
+                conn.execute("update flight_seat_availability set open_seats_total = open_seats_total - %(n)s,"
+                             " open_seats_adjacent_max = least(open_seats_adjacent_max, open_seats_total - %(n)s)"
+                             " where flight_no = %(f)s", {"n": n, "f": f})
+                conn.execute("insert into confirmed_rebookings (booking_id, flight_no, seats, documentation_line)"
+                             " values (%s, %s, %s, %s)", [booking_id, f, n, line])
+            result |= {"legs": option_view(booking, option)["legs"], "documentation_line": line}
+        conn.execute("insert into booking_decisions (booking_id, decision, suggestion_status) values (%s, %s, %s)",
+                     [booking_id, decision, status])
+    return result | {"decision": decision}
 
 
-if __name__ == "__main__":
-    app.run(debug=True)
+# After `npm run build`, the service also serves the built page, so one process is enough.
+DIST = Path(__file__).parent / "frontend" / "dist"
+if DIST.exists():
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="page")

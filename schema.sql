@@ -1,5 +1,5 @@
 -- Recreates all tables. Running this wipes confirmed rebookings and resets seat counts.
-drop table if exists confirmed_rebookings, cancelled_bookings, flight_seat_availability;
+drop table if exists suggestions, booking_decisions, confirmed_rebookings, cancelled_bookings, flight_seat_availability;
 
 create table cancelled_bookings (
   booking_id text primary key,
@@ -48,7 +48,27 @@ create table confirmed_rebookings (
   primary key (booking_id, flight_no)
 );
 
+-- The agent's decision. A booking with a row here has left the waiting list.
+create table booking_decisions (
+  booking_id text primary key references cancelled_bookings,
+  decision text not null check (decision in ('rebooked', 'sent_to_revenue_management')),
+  suggestion_status text not null,
+  decided_at timestamptz not null default now()
+);
+
+-- The model's latest suggestion per booking; reused while the fingerprint (its options) is unchanged.
+create table suggestions (
+  booking_id text primary key references cancelled_bookings,
+  fingerprint text not null,
+  option_key text not null,
+  reason text not null,
+  model text not null,
+  created_at timestamptz not null default now()
+);
+
 -- The app connects as postgres and bypasses RLS; this keeps the public API keys out.
 alter table cancelled_bookings enable row level security;
 alter table flight_seat_availability enable row level security;
 alter table confirmed_rebookings enable row level security;
+alter table booking_decisions enable row level security;
+alter table suggestions enable row level security;
