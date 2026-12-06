@@ -52,11 +52,13 @@ def make_option(booking, legs):
         "missing": sorted({m for f, _ in legs for m in FLAGGED_FIELDS if f[m] is None}),
         "fare_difference_no_waiver": no_waiver,
         "customer_pays": 0 if booking["waiver_eligible"] else no_waiver,
+        "view_only": False,  # True: shown to the agent under Other options, never offered to the model or confirmable
     }
 
 
 def propose(booking, flights):
-    """Returns (suggestion_status, options best-first, excluded [(flight, reason)]). Other routes are skipped."""
+    """Returns (suggestion_status, options best-first, excluded [(flight, reason)]). Other routes are skipped.
+    Options with view_only=True come last; the model and Confirm use only the others (see offered())."""
     route = [f for f in flights if same_route(booking, f)]
     excluded = [(f, r) for f in route if (r := exclusion(booking, f))]
     usable = [f for f in route if not exclusion(booking, f)]
@@ -67,15 +69,19 @@ def propose(booking, flights):
     # Acceptance criteria: a party of 4 whose best flight has a side-by-side block of exactly 3 is split:
     # 3 (lead passenger included) together on that flight, the 4th on another flight. Never all 4 on it.
     must_split = lambda f: party == 4 and block(f) == 3
-    if fits and must_split(fits[0]):
-        others = sorted((g for g in usable if g is not fits[0]), key=by_departure)
-        if others:
-            return SPLIT, [make_option(booking, [(fits[0], 3), (g, 1)]) for g in others], excluded
-
     # Any other party: one flight with open_seats_total >= party_size. Flights that seat everyone side by side
     # come first, then the rest; earliest first within each. Seats not side by side are flagged, not split.
     whole = [make_option(booking, [(f, party)]) for f in sorted(fits, key=lambda f: block(f) < party)
              if not must_split(f)]
+
+    if fits and must_split(fits[0]):
+        others = sorted((g for g in usable if g is not fits[0]), key=by_departure)
+        if others:
+            splits = [make_option(booking, [(fits[0], 3), (g, 1)]) for g in others]
+            # The best keep-together flight, usually later, so the agent can offer it if the family asks.
+            # View only: the suggestion stays the split and there is still one Confirm per booking.
+            return SPLIT, splits + [whole[0] | {"view_only": True}] if whole else splits, excluded
+
     if whole:
         return READY, whole, excluded
 
@@ -90,6 +96,11 @@ def propose(booking, flights):
         if others:
             splits.append(make_option(booking, [(f, f["open_seats_total"]), (others[0], rest)]))
     return (SPLIT, splits, excluded) if splits else (NONE, [], excluded)
+
+
+def offered(options):
+    """The options the model may pick from and Confirm may accept."""
+    return [o for o in options if not o["view_only"]]
 
 
 def notices(booking, status):

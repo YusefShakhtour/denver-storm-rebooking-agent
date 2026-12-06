@@ -63,3 +63,6 @@ dialog { border: 0; border-radius: 10px; padding: 20px 24px; max-width: 520px; w
          box-shadow: 0 10px 40px rgba(0, 0, 0, .25); }
 dialog::backdrop { background: rgba(20, 26, 40, .45); }
 .dialog-actions { text-align: right; margin: 16px 0 0; }
+
+/* The keep-together alternative for a split booking, so the agent can spot it if the family asks. */
+tr.together td { background: #f1f9f3; }

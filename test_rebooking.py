@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from rebooking import NONE, READY, SPLIT, documentation_line, notices, propose
+from rebooking import NONE, READY, SPLIT, documentation_line, notices, offered, propose
 
 
 def booking(**kw):
@@ -97,3 +97,19 @@ def test_flags_notices_and_documentation_line():
     assert any("age" in n for n in notices(booking(), SPLIT))
     assert documentation_line(booking()) == "STORM WAIVER DEN NOV26 BKG-1"
     assert documentation_line(booking(waiver_eligible=False)) is None
+
+
+def test_split_also_lists_the_best_keep_together_flight_as_view_only():
+    # BKG-10050: split 3+1 from the block-of-3 flight, with the later all-together flight for the agent to offer.
+    flights = [flight("THREE", day=18, hour=18, total=7, adjacent=3), flight("NEXT", day=19, total=6, adjacent=3),
+               flight("APART", day=20, total=4, adjacent=2), flight("TOGETHER", day=21, total=4, adjacent=4)]
+    status, options, _ = propose(booking(), flights)
+    assert status == SPLIT
+    assert [o["key"] for o in options if not o["view_only"]] == ["THREE+NEXT", "THREE+APART", "THREE+TOGETHER"]
+    assert (options[-1]["key"], options[-1]["view_only"]) == ("TOGETHER", True)  # side by side beats the earlier APART
+    assert offered(options) == options[:-1]
+
+
+def test_view_only_is_false_everywhere_else():
+    _, options, _ = propose(booking(), [flight("A", adjacent=4), flight("B", hour=15, adjacent=2)])
+    assert not any(o["view_only"] for o in options)

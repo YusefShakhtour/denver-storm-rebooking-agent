@@ -57,7 +57,7 @@ def option_view(booking, option):
                                                         "open_seats_adjacent_max", "flight_status", "weather_risk_flag"]}}
                  for i, l in enumerate(option["legs"])],
         # Flags stay true/false (not plain()'s "yes"/"no", which the page would read as truthy).
-        **{k: bool(option[k]) for k in ["weather_risk", "delayed", "seated_apart"]},
+        **{k: bool(option[k]) for k in ["weather_risk", "delayed", "seated_apart", "view_only"]},
         **{k: plain(option[k]) for k in ["missing", "fare_difference_no_waiver", "customer_pays"]},
     }
 
@@ -80,7 +80,8 @@ def booking_suggestion(booking_id: str):
     with connect() as conn:
         booking = get_booking(conn, booking_id)
         status, options, excluded = rebooking.propose(booking, route_flights(conn, booking))
-        fp = ai.fingerprint(booking, status, options) if options else None
+        offered = rebooking.offered(options)  # what the model may pick from; view-only options are for the agent
+        fp = ai.fingerprint(booking, status, offered) if offered else None
         stored = fp and conn.execute("select option_key, reason from suggestions where booking_id = %s"
                                      " and fingerprint = %s", [booking_id, fp]).fetchone()
     out = {**{k: plain(booking[k]) for k in LIST_FIELDS + ["waiver_eligible", "fare_class", "agent_note"]},
@@ -90,10 +91,10 @@ def booking_suggestion(booking_id: str):
                          "reason": r} for f, r in excluded],
            "suggestion": None, "reason": None, "error": None,
            "other_options": [option_view(booking, o) for o in options]}  # view-only; narrowed below
-    if not options:
+    if not offered:
         return out
     if not stored:
-        stored = ai.suggest(booking, status, options)  # outside the DB connection: this call takes seconds
+        stored = ai.suggest(booking, status, offered)  # outside the DB connection: this call takes seconds
         if "error" in stored:
             return out | {"error": stored["error"]}
         with connect() as conn:
@@ -102,7 +103,7 @@ def booking_suggestion(booking_id: str):
                          " fingerprint = excluded.fingerprint, option_key = excluded.option_key,"
                          " reason = excluded.reason, model = excluded.model, created_at = now()",
                          [booking_id, fp, stored["option_key"], stored["reason"], ai.env("OPENROUTER_MODEL")])
-    option = next(o for o in options if o["key"] == stored["option_key"])
+    option = next(o for o in offered if o["key"] == stored["option_key"])
     return out | {"suggestion": option_view(booking, option), "reason": stored["reason"],
                   "other_options": [v for v in out["other_options"] if v["key"] != option["key"]]}
 
@@ -125,7 +126,7 @@ def confirm(booking_id: str, sent: ConfirmRequest):
         if status == rebooking.NONE:
             decision = "sent_to_revenue_management"
         else:
-            option = next((o for o in options if o["key"] == sent.option_key), None)
+            option = next((o for o in rebooking.offered(options) if o["key"] == sent.option_key), None)
             if not option:
                 return stale
             decision, line = "rebooked", rebooking.documentation_line(booking)

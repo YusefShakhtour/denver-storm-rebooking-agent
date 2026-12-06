@@ -34,6 +34,7 @@ export interface Option {
   missing: string[];
   fare_difference_no_waiver: number | null;
   customer_pays: number | null;
+  view_only: boolean; // keep-together alternative for a split booking; never confirmable
 }
 
 export interface Detail extends Row {

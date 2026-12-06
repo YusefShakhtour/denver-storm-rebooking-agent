@@ -35,16 +35,16 @@ function OtherOptions({ options }: { options: Option[] }) {
         <thead><tr><th>Flight</th><th>Departs</th><th>Pax</th><th>Open / side by side</th><th>Flags</th><th>Pays</th></tr></thead>
         <tbody>
           {options.map((o) => {
-            const flags = [o.seated_apart && "seated apart", o.weather_risk && "weather risk", o.delayed && "delayed",
+            const flags = [o.view_only && "keeps party together", o.seated_apart && "seated apart", o.weather_risk && "weather risk", o.delayed && "delayed",
                            o.missing.length > 0 && "missing info"].filter((f): f is string => !!f);
             const lines = (f: (l: Leg) => ReactNode) => o.legs.map((l) => <div key={l.flight_no}>{f(l)}</div>);
             return (
-              <tr key={o.key}>
+              <tr key={o.key} className={o.view_only ? "together" : undefined}>
                 <td>{lines((l) => l.flight_no)}</td>
                 <td>{lines((l) => show(l.departure_datetime))}</td>
                 <td>{lines((l) => l.travelers)}</td>
                 <td>{lines((l) => `${show(l.open_seats_total)} / ${show(l.open_seats_adjacent_max)}`)}</td>
-                <td>{flags.length ? flags.map((f) => <span key={f} className="badge warn">{f}</span>)
+                <td>{flags.length ? flags.map((f) => <span key={f} className={`badge ${f === "keeps party together" ? "ok" : "warn"}`}>{f}</span>)
                                   : <span className="muted">none</span>}</td>
                 <td>{money(o.customer_pays)}</td>
               </tr>

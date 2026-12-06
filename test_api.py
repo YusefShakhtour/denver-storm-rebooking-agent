@@ -78,10 +78,11 @@ class FakeModel:
     """Replaces ai.suggest: records which bookings were sent, picks the first option unless told otherwise."""
 
     def __init__(self):
-        self.calls, self.reply = [], None
+        self.calls, self.offered, self.reply = [], [], None
 
     def __call__(self, booking, status, options):
         self.calls.append(booking["booking_id"])
+        self.offered.append([o["key"] for o in options])
         return self.reply or {"option_key": options[0]["key"], "reason": "First ranked option."}
 
 
@@ -166,6 +167,23 @@ def test_split_suggestion_puts_three_with_the_lead_on_the_block_of_three(client,
     assert [(l["flight_no"], l["travelers"], l["includes_lead_passenger"]) for l in legs] == \
         [("LAX1", 3, True), ("LAX2", 1, False)]
     assert all(l["travelers"] <= l["open_seats_total"] for l in legs)
+
+
+def test_split_lists_the_keep_together_flight_view_only_and_never_offers_it_to_the_model(client, model):
+    body = client.get("/api/bookings/SPLIT").json()
+    together = body["other_options"][-1]
+    assert (together["key"], together["view_only"], together["seated_apart"]) == ("LAX3", True, False)
+    assert [l["travelers"] for l in together["legs"]] == [4]
+    assert not any(o["view_only"] for o in body["other_options"][:-1])
+    assert "LAX3" not in model.offered[0]  # the model only picks among splits, so the status stays split
+    assert body["suggestion_status"] == "split_party_confirm"
+
+
+def test_keep_together_option_cannot_be_confirmed(client, model):
+    client.get("/api/bookings/SPLIT")
+    r = confirm(client, "SPLIT", "split_party_confirm", "LAX3")
+    assert r.status_code == 409
+    assert rows("select * from booking_decisions") == [] and seats("LAX3") == 4
 
 
 def test_no_option_found_states_why_without_a_model_call(client, model):
