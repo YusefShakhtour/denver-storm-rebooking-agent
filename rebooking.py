@@ -1,11 +1,13 @@
-"""Builds rebooking proposals from REBOOKING_SPEC.md and the waiver bulletin. Proposes only; never books."""
+"""Finds the rebooking options that meet SPEC.md and the waiver bulletin. Suggests only; never books."""
 from datetime import datetime
 
 WINDOW_START = datetime(2026, 11, 18)
 WINDOW_END = datetime(2026, 11, 24)  # exclusive: travel through 23 Nov (bulletin 2.1)
 DOC_LINE = "STORM WAIVER DEN NOV26"
-CHECKED_FIELDS = ["departure_datetime", "arrival_datetime", "open_seats_total", "open_seats_adjacent_max",
-                  "base_fare_usd", "flight_status", "weather_risk_flag"]
+REQUIRED_FIELDS = ["departure_datetime", "open_seats_total", "flight_status"]  # can't check the rules without these
+FLAGGED_FIELDS = ["arrival_datetime", "open_seats_adjacent_max", "base_fare_usd", "weather_risk_flag"]
+
+READY, SPLIT, NONE = "ready_to_confirm", "split_party_confirm", "no_option_found"
 
 
 def same_route(booking, flight):
@@ -14,97 +16,100 @@ def same_route(booking, flight):
 
 
 def exclusion(booking, flight):
-    """Why a flight can't be offered, or None. Missing values never exclude a flight (they are flagged)."""
+    """Why a flight can't be suggested, or None."""
+    gaps = [f for f in REQUIRED_FIELDS if flight[f] is None]
+    if gaps:
+        return f"Missing {', '.join(gaps)}: check this flight by hand"
     dep = flight["departure_datetime"]
     if flight["flight_status"] == "cancelled":
         return "Flight cancelled (2.3)"
-    if dep and not WINDOW_START <= dep < WINDOW_END:
+    if not WINDOW_START <= dep < WINDOW_END:
         return "Outside 18-23 Nov travel window (2.1)"
     earliest = booking["earliest_acceptable_departure"]
-    if dep and earliest and dep < earliest:
+    if earliest and dep < earliest:
         return "Departs before customer's earliest acceptable time (2.4)"
     if flight["open_seats_total"] == 0:
         return "No open seats"
     return None
 
 
-def missing(flight):
-    return [f for f in CHECKED_FIELDS if flight[f] is None]
-
-
-def leg_cost(flight, seats):
-    return None if flight["base_fare_usd"] is None else flight["base_fare_usd"] * seats
+def block(flight):
+    """Largest group that can sit side by side. A single open seat is a block of one."""
+    return min(max(flight["open_seats_adjacent_max"] or 0, 1), flight["open_seats_total"])
 
 
 def make_option(booking, legs):
-    """legs: [(flight, seats)]. Returns everything the agent sees for one choice."""
-    party = booking["party_size"]
-    first = legs[0][0]
-    costs = [leg_cost(f, n) for f, n in legs]
+    """legs: [(flight, travelers)], lead passenger on the first leg. Everything the agent sees for one choice."""
+    costs = [None if f["base_fare_usd"] is None else f["base_fare_usd"] * n for f, n in legs]
     paid = booking["fare_paid_usd"]
     no_waiver = None if None in costs or paid is None else max(sum(costs) - paid, 0)
-    eligible = booking["waiver_eligible"]
-    adjacent = first["open_seats_adjacent_max"]
-    split = party > 1 and party > (adjacent or 0)
     return {
         "key": "+".join(f["flight_no"] for f, _ in legs),
-        "legs": [{"flight": f, "seats": n} for f, n in legs],
+        "legs": [{"flight": f, "travelers": n} for f, n in legs],
         "weather_risk": any(f["weather_risk_flag"] for f, _ in legs),
         "delayed": any(f["flight_status"] == "delayed" for f, _ in legs),
-        # Unknown adjacency counts as a split risk until the agent checks the seat map.
-        "split_seating": party > 1 and any(f["open_seats_adjacent_max"] is None or n > f["open_seats_adjacent_max"]
-                                           for f, n in legs),
-        "multiple_flights": len(legs) > 1,
-        "missing": sorted({m for f, _ in legs for m in missing(f)}),
+        "seated_apart": any(n > 1 and n > block(f) for f, n in legs),
+        "missing": sorted({m for f, _ in legs for m in FLAGGED_FIELDS if f[m] is None}),
         "fare_difference_no_waiver": no_waiver,
-        "customer_pays": 0 if eligible else no_waiver,
-        # Together first by departure; once a party must split, most adjacent seats first (spec).
-        "sort": (len(legs) > 1, adjacent is None, split, -(adjacent or 0) if split else 0,
-                 first["departure_datetime"] or datetime.max),
+        "customer_pays": 0 if booking["waiver_eligible"] else no_waiver,
     }
 
 
 def propose(booking, flights):
-    """Returns (options best-first, excluded flights with reasons). Other routes are skipped."""
+    """Returns (suggestion_status, options best-first, excluded [(flight, reason)]). Other routes are skipped."""
     route = [f for f in flights if same_route(booking, f)]
     excluded = [(f, r) for f in route if (r := exclusion(booking, f))]
     usable = [f for f in route if not exclusion(booking, f)]
     party = booking["party_size"]
-    options = []
-    for f in usable:
-        seats = f["open_seats_total"]
-        if seats is None or seats >= party:
-            options.append(make_option(booking, [(f, party)]))
-            continue
-        # Party doesn't fit: overflow goes on the other flight with the most adjacent seats that fits the rest.
-        rest = party - seats
-        overflow = sorted((o for o in usable if o is not f and (o["open_seats_total"] or 0) >= rest),
-                          key=lambda o: (-(o["open_seats_adjacent_max"] or 0), o["departure_datetime"] or datetime.max))
-        # shortcut: overflow uses one extra flight only; add 3+ flight splits if parties of 6+ start failing here.
-        if overflow:
-            options.append(make_option(booking, [(f, seats), (overflow[0], rest)]))
-    options.sort(key=lambda o: o["sort"])
-    return options, excluded
+    by_departure = lambda f: f["departure_datetime"]
+    fits = sorted((f for f in usable if f["open_seats_total"] >= party), key=by_departure)
+
+    # Acceptance criteria: a party of 4 whose best flight has a side-by-side block of exactly 3 is split:
+    # 3 (lead passenger included) together on that flight, the 4th on another flight. Never all 4 on it.
+    must_split = lambda f: party == 4 and block(f) == 3
+    if fits and must_split(fits[0]):
+        others = sorted((g for g in usable if g is not fits[0]), key=by_departure)
+        if others:
+            return SPLIT, [make_option(booking, [(fits[0], 3), (g, 1)]) for g in others], excluded
+
+    # Any other party: one flight with open_seats_total >= party_size. Flights that seat everyone side by side
+    # come first, then the rest; earliest first within each. Seats not side by side are flagged, not split.
+    whole = [make_option(booking, [(f, party)]) for f in sorted(fits, key=lambda f: block(f) < party)
+             if not must_split(f)]
+    if whole:
+        return READY, whole, excluded
+
+    # No single flight has the seats: as many as fit on the flight with the most side-by-side seats
+    # (lead passenger included), the rest on a second flight with enough open seats.
+    splits = []
+    for f in sorted(usable, key=lambda f: (-block(f), f["departure_datetime"])):
+        rest = party - f["open_seats_total"]
+        others = sorted((g for g in usable if g is not f and g["open_seats_total"] >= rest),
+                        key=lambda g: (block(g) < rest, -block(g), g["departure_datetime"]))
+        # shortcut: at most two flights per split; parties too big for that come back as no_option_found.
+        if others:
+            splits.append(make_option(booking, [(f, f["open_seats_total"]), (others[0], rest)]))
+    return (SPLIT, splits, excluded) if splits else (NONE, [], excluded)
 
 
-def notices(booking, options):
-    """Booking-level facts the agent must see before offering anything."""
+def notices(booking, status):
+    """Booking-level facts the agent must see before confirming."""
     out = []
     if booking["waiver_eligible"] is False:
         out.append("Not waiver eligible: original fare rules apply and any fare difference is collected (4.1).")
     elif booking["waiver_eligible"] is None:
         out.append("Waiver flag is missing: check eligibility before quoting a fare.")
-    if booking["party_size"] > 1:
-        out.append("Before any split goes to the family, check each traveler's age and keep everyone under 18 "
-                   "on a flight with an adult. Offer a whole-party flight first.")
+    if status == SPLIT:
+        out.append("Split party: confirm the split with the family and check each traveler's age first. "
+                   "Anyone under 18 must fly with an adult.")
     if booking["travels_with_infant"]:
         out.append("Infant on this booking.")
     if booking["onward_connection_flight_no"]:
         out.append(f"Onward connection {booking['onward_connection_flight_no']}: check the new arrival leaves time for it.")
     if booking["needs_wheelchair_assist"]:
         out.append("Wheelchair assistance needed.")
-    if not options:
-        out.append("No flight meets the waiver rules. Send this request to Revenue Management (2.5, 4.3).")
+    if status == NONE:
+        out.append("No flight met the rules. Confirm sends this booking to Revenue Management (2.5, 4.3).")
     return out
 
 
